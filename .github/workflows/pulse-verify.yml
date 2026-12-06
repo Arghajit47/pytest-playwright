@@ -1,0 +1,100 @@
+name: Pulse 1.0.2 Local-Build Verification
+
+on:
+  workflow_dispatch:
+
+jobs:
+  # ---------- Job 1: real run + step-summary brief ----------
+  green-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps + vendored local wheel (NO PyPI publish)
+        run: |
+          pip install -r requirements.txt
+          pip install --force-reinstall --no-deps vendor/pytest_pulse_report-1.0.2-py3-none-any.whl
+          pip show pytest-pulse-report | head -2
+      - name: Install Playwright
+        run: playwright install --with-deps chromium
+      - name: Restore trend history
+        run: |
+          mkdir -p pulse-report/history
+          cp history/*.json pulse-report/history/ || true
+      - name: Run real tests
+        run: pytest tests/test_flaky.py tests/test_fail.py
+        continue-on-error: true   # 1 designed failure; asserting report+brief, not green
+      - name: pulse-notify --step-summary (real GITHUB_STEP_SUMMARY)
+        if: always()
+        run: pulse-notify --step-summary --outputDir pulse-report
+      - name: Assert brief renders from report
+        if: always()
+        run: |
+          python - <<'PY'
+          from pytest_pulse.mcp_server import brief_text_for_cli
+          text = brief_text_for_cli("pulse-report")
+          assert "# Pytest Pulse" in text and "Result:" in text, text[:400]
+          print("brief OK, first 3 lines:")
+          print("\n".join(text.splitlines()[:3]))
+          PY
+
+  # ---------- Job 2: gate must PASS with a sane budget ----------
+  gate-passes-clean:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps + vendored wheel
+        run: |
+          pip install -r requirements.txt
+          pip install --force-reinstall --no-deps vendor/pytest_pulse_report-1.0.2-py3-none-any.whl
+      - name: Install Playwright
+        run: playwright install --with-deps chromium
+      - name: Restore trend history
+        run: |
+          mkdir -p pulse-report/history
+          cp history/*.json pulse-report/history/ || true
+      - name: Run real tests
+        run: pytest tests/test_flaky.py tests/test_fail.py
+        continue-on-error: true
+      - name: pulse-gate MUST pass (flaky budget 1, drift skipped)
+        if: always()
+        run: pulse-gate --outputDir pulse-report --max-flaky 1 --skip-drift
+
+  # ---------- Job 3: gate must BLOCK (0 flaky budget = red by design) ----------
+  gate-blocks-budget:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps + vendored wheel
+        run: |
+          pip install -r requirements.txt
+          pip install --force-reinstall --no-deps vendor/pytest_pulse_report-1.0.2-py3-none-any.whl
+      - name: Install Playwright
+        run: playwright install --with-deps chromium
+      - name: Restore trend history
+        run: |
+          mkdir -p pulse-report/history
+          cp history/*.json pulse-report/history/ || true
+      - name: Run real tests
+        run: pytest tests/test_flaky.py tests/test_fail.py
+        continue-on-error: true
+      - name: pulse-gate MUST fail (zero flaky budget — the red job IS the assertion)
+        if: always()
+        run: |
+          if pulse-gate --outputDir pulse-report --max-flaky 0 --skip-drift; then
+            echo "::error::gate unexpectedly PASSED with 0 flaky budget"
+            exit 1
+          else
+            echo "pulse-gate BLOCKED as designed (flaky present, budget 0)"
+          fi
