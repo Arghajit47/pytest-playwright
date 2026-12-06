@@ -1,6 +1,10 @@
 name: Pulse 1.0.2 Local-Build Verification
 
 on:
+  push:
+    branches: [test]
+  pull_request:
+    branches: [test]
   workflow_dispatch:
 
 jobs:
